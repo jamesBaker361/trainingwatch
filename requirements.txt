@@ -1,0 +1,13 @@
+torch
+torchvision
+diffusers>=0.30
+transformers
+accelerate
+datasets
+huggingface_hub
+wandb
+numpy
+pillow
+torchmetrics[image,multimodal]
+torch-fidelity
+pytest

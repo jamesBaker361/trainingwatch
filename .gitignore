@@ -1,0 +1,7 @@
+__pycache__/
+weights/
+caption_cache/
+captions/
+wandb/
+slurm_chip/
+jobs.txt
