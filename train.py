@@ -26,6 +26,7 @@ from cond_schedule import ConditioningSchedule
 from data import collate, default_captions_repo, get_spec, train_eval_datasets, with_transform
 from models import TextConditioner, build_unet
 from sampling import sample, to_grid
+from weight_stats import WeightTracker, list_snapshots, load_snapshot, save_snapshot
 from experiment_helpers.gpu_details import print_details
 from experiment_helpers.init_helpers import default_parser, parse_args
 from experiment_helpers.saving_helpers import save_and_load_functions
@@ -57,6 +58,11 @@ parser.add_argument("--ema_decay", type=float, default=0.9999)
 parser.add_argument("--num_train_timesteps", type=int, default=1000)
 parser.add_argument("--beta_schedule", default="linear")
 parser.add_argument("--save_interval", type=int, default=10)
+parser.add_argument("--snapshot_interval", type=int, default=10,
+                    help="epochs between raw-weight snapshots for analyze_weights.py (0=off); boundaries always saved")
+parser.add_argument("--snapshot_dtype", default="float32", choices=["float32", "float16", "bfloat16"])
+parser.add_argument("--no_track_weights", action="store_true", help="skip per-layer weight/grad stats in wandb")
+parser.add_argument("--grad_log_every", type=int, default=50, help="steps between per-layer grad-norm samples")
 parser.add_argument("--no_hub", action="store_true", help="never touch the HF hub (local debugging)")
 # evaluation
 parser.add_argument("--eval_batch_size", type=int, default=64)
@@ -207,6 +213,22 @@ def main(args):
     unet, optimizer, train_loader, lr_sched = accelerator.prepare(unet, optimizer, train_loader, lr_sched)
     global_step = (start_epoch - 1) * steps_per_epoch
 
+    # ---------------- weight tracking: epoch-0 snapshot (the init all runs share) + live per-layer stats
+    tracker = None
+    if accelerator.is_main_process:
+        raw = accelerator.unwrap_model(unet)
+        with open(os.path.join(args.save_dir, "run_info.json"), "w") as f:
+            json.dump({"schedule": args.schedule, "epochs": args.epochs, "p_uncond": args.p_uncond,
+                       "dataset": args.dataset, "preset": preset, "null_mode": args.null_mode,
+                       "segments": [vars(sg) for sg in schedule.segments]}, f, indent=2)
+        snaps = list_snapshots(args.save_dir)
+        if args.snapshot_interval > 0 and 0 not in snaps and start_epoch == 1:
+            save_snapshot(raw, args.save_dir, 0, getattr(torch, args.snapshot_dtype))
+            snaps = list_snapshots(args.save_dir)
+        if not args.no_track_weights:
+            init_state = load_snapshot(snaps[0]) if 0 in snaps else None
+            tracker = WeightTracker(raw, init_state)
+
     # ---------------- eval setup (main process only)
     val_batches, fid_eval, grid_captions = None, None, None
     if accelerator.is_main_process:
@@ -253,7 +275,7 @@ def main(args):
         if phase != prev_phase:
             accelerator.print(f"=== epoch {epoch}: entering phase '{phase}' (p_drop={p_drop}) ===")
         prev_phase = phase
-        losses, t0 = [], time.time()
+        losses, grad_norms, t0 = [], [], time.time()
         for b, batch in enumerate(train_loader):
             if b == args.limit:
                 break
@@ -267,7 +289,10 @@ def main(args):
                 loss = F.mse_loss(pred.float(), noise.float())
                 accelerator.backward(loss)
                 if accelerator.sync_gradients:
-                    accelerator.clip_grad_norm_(unet.parameters(), args.max_grad_norm)
+                    grad_norm = accelerator.clip_grad_norm_(unet.parameters(), args.max_grad_norm)
+                    grad_norms.append(float(grad_norm))
+                    if tracker is not None and global_step % args.grad_log_every == 0:
+                        tracker.record_grads(accelerator.unwrap_model(unet), float(grad_norm), args.max_grad_norm)
                 optimizer.step()
                 lr_sched.step()
                 optimizer.zero_grad(set_to_none=True)
@@ -276,10 +301,14 @@ def main(args):
                 global_step += 1
             losses.append(loss.detach().item())
 
-        accelerator.log({"train/loss": float(np.mean(losses)), "train/loss_std": float(np.std(losses)),
-                         "train/p_drop": p_drop, "train/phase_is_cond": int(phase == "cond"),
-                         "train/lr": lr_sched.get_last_lr()[0], "train/ema_decay": ema.cur_decay_value or 0.0,
-                         "epoch": epoch}, step=global_step)
+        logs = {"train/loss": float(np.mean(losses)), "train/loss_std": float(np.std(losses)),
+                "train/grad_norm": float(np.mean(grad_norms)) if grad_norms else 0.0,
+                "train/p_drop": p_drop, "train/phase_is_cond": int(phase == "cond"),
+                "train/lr": lr_sched.get_last_lr()[0], "train/ema_decay": ema.cur_decay_value or 0.0,
+                "epoch": epoch}
+        if tracker is not None:
+            logs.update(tracker.epoch_logs(accelerator.unwrap_model(unet)))
+        accelerator.log(logs, step=global_step)
         accelerator.print(f"epoch {epoch} [{phase}] loss {np.mean(losses):.4f}  {time.time() - t0:.0f}s")
 
         last = epoch == args.epochs
@@ -287,6 +316,9 @@ def main(args):
         if epoch % args.val_interval == 0 or boundary or last:
             with_fid = args.fid_interval > 0 and (epoch % args.fid_interval == 0 or boundary or last)
             evaluate(epoch, with_fid)
+        if accelerator.is_main_process and args.snapshot_interval > 0 and (
+                epoch % args.snapshot_interval == 0 or boundary or last):
+            save_snapshot(accelerator.unwrap_model(unet), args.save_dir, epoch, getattr(torch, args.snapshot_dtype))
         if accelerator.is_main_process and (epoch % args.save_interval == 0 or boundary or last):
             save(epoch + 1)  # experiment_helpers stores the epoch to resume *from*
         accelerator.wait_for_everyone()

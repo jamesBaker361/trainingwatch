@@ -64,6 +64,45 @@ Every `--fid_interval` epochs and at phase boundaries:
 - `fid/<mode>` against the eval split.
 - `clip_score/<mode>`. For `uncond` this is a chance-level floor.
 
+## Per-layer weight analysis
+
+Every run starts from the same init, because `train.py` seeds before building the UNet. Layers can
+therefore be compared directly across schedules.
+
+Parameters are grouped by block and component. The `cross_attn_kv` component (`attn2.to_k` and
+`attn2.to_v`) holds the only weights that read the text directly. See [weight_stats.py](weight_stats.py)
+for the full grouping.
+
+### Live in wandb, every epoch
+
+- `weights/drift_from_init/<group>`
+- `weights/epoch_change/<group>`
+- `weights/norm/<group>`
+- `grads/norm/<group>` and `grads/share/<group>`: per-group gradient norms before clipping, sampled every `--grad_log_every` steps.
+- The same keys per component, aggregated over the whole UNet.
+
+### Offline, from snapshots
+
+`train.py` saves fp32 raw weights to `save_dir/snapshots/epoch_XXXXX.safetensors` at epoch 0, every
+`--snapshot_interval` epochs, and at every phase switch. Each snapshot is about 175MB for CIFAR and
+570MB at 256px. Snapshots stay local and are not uploaded to the hub.
+
+```bash
+python analyze_weights.py --runs <run dirs...> --out analysis/x [--spectral]
+bash scripts/analyze_grid.sh cifar10   # slurm CPU jobs: all runs, plus one comparison per switch point
+```
+
+`analyze_weights.py` produces, per component and per layer group:
+
+- **drift from init**
+- **change rate**: relative change per epoch
+- **divergence from the reference run**: `||W-R||/||R||`, with always-cond as the default reference
+- **delta cosine**: whether a layer moved in the same direction as in the reference run
+- **stable rank**, with `--spectral`
+
+Results are written as CSVs, small-multiple line plots with each run's switch marked, layer × epoch
+heatmaps on a shared color scale, and depth profiles.
+
 ## Checkpoints and resume
 
 Checkpoints use the `experiment_helpers` save/load convention: `unet.pt`, `ema.pt`, `optimizer.pt` and
@@ -80,4 +119,4 @@ At the end, the EMA UNet and DDIM scheduler are exported in diffusers format to 
   The grid defaults are smaller (500 epochs CIFAR, 100 epochs at 256px). Override with `EPOCHS=...`.
 - **Debugging locally:** `--no_hub` skips all hub uploads. `--unet_preset tiny` and `--limit N`
   (batches per epoch) make runs fast.
-- **Tests:** `pytest test_cond_schedule.py`
+- **Tests:** `pytest test_cond_schedule.py test_weight_stats.py` (seconds, CPU)
