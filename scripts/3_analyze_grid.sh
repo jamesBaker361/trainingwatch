@@ -1,8 +1,8 @@
 #!/bin/bash
-# Per-layer weight comparison for a finished (or in-progress) grid from launch_grid.sh.
+# Per-layer weight comparison for a finished (or in-progress) grid from 2_launch_grid.sh.
 # Runs on CPU via slurm. Produces one analysis with all 8 runs, plus one per switch point
 # (cond, uncond, cond->uncond, uncond->cond switching at the same epoch), always referenced to always-cond.
-#   bash scripts/analyze_grid.sh cifar10        # DRY=1 to print commands only
+#   bash scripts/3_analyze_grid.sh cifar10        # DRY=1 to print commands only
 set -e
 DATASET=${1:-cifar10}
 case $DATASET in cifar10) EPOCHS=${EPOCHS:-500};; *) EPOCHS=${EPOCHS:-100};; esac

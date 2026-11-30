@@ -1,7 +1,7 @@
 #!/bin/bash
 # Launch the add/remove-conditioning grid for one dataset.
-#   bash scripts/launch_grid.sh cifar10            # 8 runs
-#   DRY=1 bash scripts/launch_grid.sh celebahq     # print the commands only
+#   bash scripts/2_launch_grid.sh cifar10            # 8 runs
+#   DRY=1 bash scripts/2_launch_grid.sh celebahq     # print the commands only
 #
 # Runs: always-cond, always-uncond, and cond->uncond / uncond->cond switching at 25/50/75% of training.
 set -e
