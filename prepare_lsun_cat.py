@@ -15,6 +15,7 @@ import io
 import os
 import subprocess
 import time
+import urllib.request
 
 from PIL import Image
 
@@ -30,6 +31,7 @@ def parse_args():
     p.add_argument("--quality", type=int, default=95)
     p.add_argument("--url", default=URL)
     p.add_argument("--delete_zip", action="store_true")
+    p.add_argument("--max_attempts", type=int, default=50, help="outer wget -c restarts before giving up")
     return p.parse_args()
 
 
@@ -40,18 +42,44 @@ def find_lmdb(root):
     return None
 
 
+def remote_size(url):
+    req = urllib.request.Request(url, method="HEAD")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return int(r.headers["Content-Length"])
+
+
+def download(url, zip_path, max_attempts):
+    """wget -c in a loop until the file reaches the server's Content-Length (the LSUN server drops connections)."""
+    expected = remote_size(url)
+    for attempt in range(1, max_attempts + 1):
+        have = os.path.getsize(zip_path) if os.path.exists(zip_path) else 0
+        if have == expected:
+            print(f"download complete ({expected / 1e9:.1f}GB)")
+            return
+        if have > expected:
+            raise SystemExit(f"{zip_path} is larger than the remote file ({have} > {expected}); delete it and rerun")
+        print(f"attempt {attempt}: have {have / 1e9:.1f}/{expected / 1e9:.1f}GB, resuming")
+        r = subprocess.run(["wget", "-c", "--tries=20", "--retry-connrefused", "--waitretry=30",
+                            "--timeout=60", "--read-timeout=120", "--progress=dot:giga", "-O", zip_path, url])
+        if r.returncode != 0:
+            print(f"wget exited {r.returncode}; retrying in 60s")
+            time.sleep(60)
+    raise SystemExit(f"download still incomplete after {max_attempts} attempts; rerun to keep resuming")
+
+
 def download_and_extract(args):
     os.makedirs(args.work_dir, exist_ok=True)
+    marker = os.path.join(args.work_dir, ".extracted")
     lmdb_dir = find_lmdb(args.work_dir)
-    if lmdb_dir:
+    if lmdb_dir and os.path.exists(marker):
         print("found LMDB at", lmdb_dir)
         return lmdb_dir
     zip_path = os.path.join(args.work_dir, "cat.zip")
     print("downloading", args.url, "->", zip_path, "(44.8GB, resumable)")
-    subprocess.run(["wget", "-c", "-q", "--show-progress", "--progress=dot:giga", "-O", zip_path, args.url],
-                   check=True)
+    download(args.url, zip_path, args.max_attempts)
     print("extracting ...")
     subprocess.run(["unzip", "-q", "-o", zip_path, "-d", args.work_dir], check=True)
+    open(marker, "w").close()  # only trust the LMDB once unzip finished
     if args.delete_zip:
         os.remove(zip_path)
     lmdb_dir = find_lmdb(args.work_dir)
