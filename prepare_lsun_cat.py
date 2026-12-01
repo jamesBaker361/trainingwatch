@@ -14,8 +14,10 @@ import argparse
 import io
 import os
 import subprocess
+import shutil
 import time
 import urllib.request
+import zipfile
 
 from PIL import Image
 
@@ -32,6 +34,7 @@ def parse_args():
     p.add_argument("--url", default=URL)
     p.add_argument("--delete_zip", action="store_true")
     p.add_argument("--max_attempts", type=int, default=50, help="outer wget -c restarts before giving up")
+    p.add_argument("--max_full_downloads", type=int, default=3, help="fresh re-downloads if the zip fails its CRC")
     return p.parse_args()
 
 
@@ -67,6 +70,26 @@ def download(url, zip_path, max_attempts):
     raise SystemExit(f"download still incomplete after {max_attempts} attempts; rerun to keep resuming")
 
 
+def extract(zip_path, out_dir):
+    """Extract with CRC verification (zipfile raises BadZipFile on a CRC mismatch). Removes partial output on failure."""
+    print("extracting (with CRC check) ...")
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            dest = os.path.join(out_dir, info.filename)
+            if info.is_dir():
+                os.makedirs(dest, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            print(f"  {info.filename} ({info.file_size / 1e9:.1f}GB)")
+            try:
+                with zf.open(info) as src, open(dest, "wb") as dst:
+                    shutil.copyfileobj(src, dst, 64 * 1024 * 1024)
+            except Exception:
+                if os.path.exists(dest):
+                    os.remove(dest)
+                raise
+
+
 def download_and_extract(args):
     os.makedirs(args.work_dir, exist_ok=True)
     marker = os.path.join(args.work_dir, ".extracted")
@@ -75,11 +98,21 @@ def download_and_extract(args):
         print("found LMDB at", lmdb_dir)
         return lmdb_dir
     zip_path = os.path.join(args.work_dir, "cat.zip")
-    print("downloading", args.url, "->", zip_path, "(44.8GB, resumable)")
-    download(args.url, zip_path, args.max_attempts)
-    print("extracting ...")
-    subprocess.run(["unzip", "-q", "-o", zip_path, "-d", args.work_dir], check=True)
-    open(marker, "w").close()  # only trust the LMDB once unzip finished
+    for full_download in range(1, args.max_full_downloads + 1):
+        print("downloading", args.url, "->", zip_path, "(44.8GB, resumable)")
+        download(args.url, zip_path, args.max_attempts)
+        try:
+            extract(zip_path, args.work_dir)
+            break
+        except zipfile.BadZipFile as e:
+            # Size matched but content didn't: a resumed transfer wrote bad bytes somewhere. Byte ranges
+            # can't be checked individually, so start over.
+            print(f"corrupt zip ({e}); deleting it and downloading from scratch "
+                  f"({full_download}/{args.max_full_downloads})")
+            os.remove(zip_path)
+    else:
+        raise SystemExit(f"zip still corrupt after {args.max_full_downloads} full downloads")
+    open(marker, "w").close()  # only trust the LMDB once extraction passed its CRC checks
     if args.delete_zip:
         os.remove(zip_path)
     lmdb_dir = find_lmdb(args.work_dir)
