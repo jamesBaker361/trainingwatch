@@ -28,7 +28,7 @@ def parse_args():
     p.add_argument("--blip_model", default="Salesforce/blip-image-captioning-large")
     p.add_argument("--prompt", default="", help="optional BLIP text prefix, e.g. 'a photograph of'")
     p.add_argument("--batch_size", type=int, default=64)
-    p.add_argument("--num_workers", type=int, default=4)
+    p.add_argument("--num_workers", type=int, default=min(4, len(os.sched_getaffinity(0))) if hasattr(os, "sched_getaffinity") else 4)
     p.add_argument("--num_beams", type=int, default=3)
     p.add_argument("--max_new_tokens", type=int, default=30)
     p.add_argument("--limit", type=int, default=-1, help="caption only the first N images per split")

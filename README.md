@@ -10,7 +10,7 @@ unconditional then conditional, or any sequence of phases.
 | `celebahq` | `korexyz/celeba-hq-256x256` | google/ddpm-celebahq-256 | `ddpm-256` (142M) |
 | `church` | `tglcourse/lsun_church_train` | google/ddpm-church-256 | `ddpm-256` |
 | `bedroom` | `pcuenq/lsun-bedrooms` | google/ddpm-bedroom-256 | `ddpm-256` |
-| `cat` | local folder (`--data_dir`), no HF mirror | google/ddpm-cat-256 | `ddpm-256` |
+| `cat` | official LSUN LMDB, exported to a folder by step 0 (`--data_dir`) | google/ddpm-cat-256 | `ddpm-256` |
 
 ## How conditioning works
 
@@ -38,13 +38,15 @@ cond:50,uncond:50,cond    any number of segments; only the last may omit its len
 git submodule update --init                     # experiment_helpers
 pip install -r requirements.txt
 
+# 0. cat only: download LSUN cat (44.8GB) and export 200k 256px JPEGs (MAX_IMAGES=-1 for all 1.66M)
+bash scripts/0_prepare_lsun_cat.sh
 # 1. caption (BLIP-large). Pushes a captions-only dataset to jlbaker361/<dataset>-blip-captions
-python caption.py --dataset cifar10             # or: bash scripts/caption_all.sh
+python caption.py --dataset cifar10             # or: bash scripts/1_caption_all.sh
 # 2. train
 python train.py --dataset cifar10 --schedule cond:250,uncond --epochs 500 --lr 2e-4 \
     --repo_id jlbaker361/tw_cifar10_c250 --save_dir weights/tw_cifar10_c250
 # 3. or launch the whole grid for one dataset on slurm
-bash scripts/launch_grid.sh cifar10             # DRY=1 to print commands only
+bash scripts/2_launch_grid.sh cifar10             # DRY=1 to print commands only
 ```
 
 The grid is always-cond, always-uncond, and cond→uncond and uncond→cond switching at 25, 50 and 75%
@@ -89,7 +91,7 @@ for the full grouping.
 
 ```bash
 python analyze_weights.py --runs <run dirs...> --out analysis/x [--spectral]
-bash scripts/analyze_grid.sh cifar10   # slurm CPU jobs: all runs, plus one comparison per switch point
+bash scripts/3_analyze_grid.sh cifar10   # slurm CPU jobs: all runs, plus one comparison per switch point
 ```
 
 `analyze_weights.py` produces, per component and per layer group:

@@ -55,6 +55,12 @@ def load_source(name: str, split: str, data_dir: str = "") -> datasets.Dataset:
     if spec.hf_id is None:
         if not data_dir:
             raise ValueError(f"dataset {name!r} needs --data_dir pointing at a folder of images")
+        exts = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+        has_images = os.path.isdir(data_dir) and any(
+            f.lower().endswith(exts) for _, _, files in os.walk(data_dir) for f in files)
+        if not has_images:
+            hint = " (run scripts/0_prepare_lsun_cat.sh first)" if name == "cat" else ""
+            raise FileNotFoundError(f"no images found under --data_dir {data_dir}{hint}")
         ds = datasets.load_dataset("imagefolder", data_dir=data_dir, split=split)
     else:
         ds = datasets.load_dataset(spec.hf_id, split=split)

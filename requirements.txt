@@ -11,3 +11,4 @@ pillow
 torchmetrics[image,multimodal]
 torch-fidelity
 pytest
+lmdb
